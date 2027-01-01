@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESP8266 Adafruit IO Live Dashboard</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b1120; --panel: #111827; --card: #1e293b; --border: #334155;
+      --text: #f8fafc; --muted: #94a3b8; --green: #22c55e; --red: #ef4444;
+      --amber: #f59e0b; --sky: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); padding: 20px; line-height: 1.45; }
+    .wrap { max-width: 1240px; margin: 0 auto; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
+    h1 { font-size: 1.45rem; font-weight: 700; }
+    .sub { color: var(--muted); font-size: 0.84rem; }
+    .pills { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .pill { display: inline-flex; align-items: center; gap: 7px; background: var(--card); border: 1px solid var(--border); padding: 6px 12px; border-radius: 999px; font-size: 0.82rem; font-weight: 600; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--green); } .dot.err { background: var(--red); } .dot.warn { background: var(--amber); }
+
+    .bar { display: grid; gap: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 14px; }
+    .top-bar { grid-template-columns: auto auto auto auto 1fr; align-items: center; }
+    .auth-panel { display: none; grid-template-columns: 1fr 1.3fr auto auto auto; align-items: center; gap: 8px; }
+    .ctrl-bar { grid-template-columns: repeat(3, 1fr) auto; align-items: end; }
+    .field label { display: block; font-size: 0.72rem; color: var(--muted); text-transform: uppercase; margin-bottom: 4px; }
+    input, select { background: var(--card); border: 1px solid var(--border); color: var(--text); padding: 8px 10px; border-radius: 8px; font-size: 0.86rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; width: 100%; }
+    button { background: var(--sky); color: #062033; border: none; font-weight: 700; padding: 8px 14px; border-radius: 8px; cursor: pointer; font-size: 0.84rem; white-space: nowrap; }
+    button.applied { background: var(--green) !important; color: #052e16 !important; }
+    button.sec { background: transparent; color: var(--muted); border: 1px solid var(--border); font-weight: 600; }
+    button.danger { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }
+
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
+    .value { font-size: 2.1rem; font-weight: 800; line-height: 1.1; }
+    .unit { font-size: 1rem; color: var(--muted); margin-left: 4px; font-weight: 500; }
+    .meta { color: var(--muted); font-size: 0.8rem; margin-top: 6px; }
+    .on { color: var(--green); } .off { color: var(--red); } .warn-txt { color: var(--amber); }
+
+    .main-grid { display: grid; grid-template-columns: 1.45fr 1fr; gap: 16px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+    .toolbar .mini { width: 78px; padding: 5px 7px; font-size: 0.8rem; }
+    .toolbar select.mini { width: auto; min-width: 112px; }
+    .chart-box { position: relative; height: 320px; width: 100%; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    th, td { padding: 7px 6px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .modal { display: none; position: fixed; inset: 0; background: rgba(2,6,23,0.84); padding: 24px; z-index: 50; overflow: auto; }
+    .modal-box { max-width: 980px; margin: 0 auto; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+    .table-wrap { max-height: 420px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+    @media (max-width: 900px) { .top-bar, .auth-panel, .ctrl-bar, .main-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>ESP8266 Adafruit IO Live Dashboard</h1>
+        <div class="sub">Feeds: temp, humidity, relay, status, setpoint, hysteresis, delay, delay-rem</div>
+      </div>
+      <div class="pills">
+        <div class="pill"><span class="dot" id="brokerDot"></span><span id="brokerLabel">Broker: Disconnected</span></div>
+        <div class="pill"><span class="dot" id="deviceDot"></span><span id="deviceLabel">ESP8266 Offline</span></div>
+      </div>
+    </header>
+
+    <div class="bar top-bar">
+      <button id="adminBtn">Login</button>
+      <button id="connectBtn">Connect Broker</button>
+      <button class="danger" id="disconnectBtn">Disconnect Broker</button>
+      <button class="sec" id="openHistoryBtn">Log History</button>
+      <div class="sub mono" id="sessionNote">Visitor mode: IO credentials hidden</div>
+    </div>
+
+    <div class="bar auth-panel" id="authPanel">
+      <input id="userInput" type="password" autocomplete="off" spellcheck="false" placeholder="Adafruit IO Username" />
+      <input id="keyInput" type="password" autocomplete="off" spellcheck="false" placeholder="Adafruit IO Key" />
+      <button id="saveCredsBtn">Save IO</button>
+      <button class="danger" id="removeCredsBtn">Remove IO</button>
+      <button class="sec" id="adminToolsBtn">Logout</button>
+    </div>
+
+    <div class="bar ctrl-bar">
+      <div class="field">
+        <label for="spInput">Setpoint (°C, 20~40) — Relay ON Above</label>
+        <input id="spInput" type="number" step="0.5" min="20" max="40" value="30.0" />
+      </div>
+      <div class="field">
+        <label for="hyInput">Hysteresis (°C, 0~5) — Low = SP - H</label>
+        <input id="hyInput" type="number" step="0.5" min="0" max="5" value="2.0" />
+      </div>
+      <div class="field">
+        <label for="delayInput">Time Delay (sec, 0~20)</label>
+        <input id="delayInput" type="number" step="1" min="0" max="20" value="5" />
+      </div>
+      <button id="applyBtn">Apply Changes</button>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="card"><div class="label">Temperature</div><div class="value" id="tempVal">--<span class="unit">°C</span></div><div class="meta" id="bandMeta">ON &gt; 30.0°C • OFF after 5s &lt; 28.0°C</div></div>
+      <div class="card"><div class="label">Humidity</div><div class="value" id="humVal">--<span class="unit">%</span></div><div class="meta">Sensor: DHT11 (GPIO14)</div></div>
+      <div class="card"><div class="label">Relay State</div><div class="value" id="relayVal">--</div><div class="meta" id="lastUpdate">Last update: never</div></div>
+      <div class="card"><div class="label">Remaining Delay</div><div class="value warn-txt" id="remVal">0.0<span class="unit">s</span></div><div class="meta" id="delayMeta">Idle (0–20s OFF timer)</div></div>
+    </div>
+
+    <div class="main-grid">
+      <div class="card">
+        <div class="toolbar">
+          <div class="label" style="margin:0; margin-right:auto;">Live Trend</div>
+          <span class="sub">X Time:</span>
+          <select class="mini" id="timeSpanSelect" aria-label="X axis time window">
+            <option value="15m">Last 15 Min</option>
+            <option value="1h" selected>Last 1 Hour</option>
+            <option value="6h">Last 6 Hours</option>
+            <option value="24h">Last 1 Day</option>
+            <option value="7d">Last 7 Days</option>
+            <option value="30d">Last 1 Month</option>
+            <option value="all">All Records</option>
+          </select>
+          <span class="sub">Max Pts:</span>
+          <input class="mini" id="xCountInput" type="number" min="5" max="500" value="80" />
+          <span class="sub">Y °C:</span>
+          <input class="mini" id="yMinInput" type="number" step="1" value="0" />
+          <input class="mini" id="yMaxInput" type="number" step="1" value="50" />
+          <button class="sec" id="yApplyBtn">Set Y</button>
+        </div>
+        <div class="chart-box"><canvas id="envChart"></canvas></div>
+      </div>
+
+      <div class="card">
+        <div class="toolbar">
+          <div class="label" style="margin:0; margin-right:auto;">Recent Telemetry</div>
+          <button class="sec" id="rowsMinus">-</button>
+          <input class="mini" id="rowsInput" type="number" min="3" max="100" value="10" />
+          <button class="sec" id="rowsPlus">+</button>
+          <button class="sec" id="clearBtn">Clear</button>
+        </div>
+        <table>
+          <thead><tr><th>Time</th><th>°C</th><th>%</th><th>Relay</th></tr></thead>
+          <tbody id="logBody"><tr><td colspan="4" style="color:var(--muted);">Waiting for payloads...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="loginModal">
+    <div class="modal-box" style="max-width:440px;">
+      <div class="modal-head"><h3>Login</h3><button class="sec" id="closeLoginBtn">Close</button></div>
+      <div class="field" style="margin-bottom:10px;">
+        <label>Password</label>
+        <input id="adminPassInput" type="password" placeholder="Enter password (default: admin123)" />
+      </div>
+      <button id="submitLoginBtn">Login</button>
+    </div>
+  </div>
+
+  <div class="modal" id="historyModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <div>
+          <h2>Past Telemetry Records</h2>
+          <div class="sub">Filtered by the selected X-axis time window (up to 90 days in browser storage)</div>
+        </div>
+        <button class="sec" id="closeHistoryBtn">Close</button>
+      </div>
+      <div class="toolbar">
+        <input class="mini" style="width:210px;" id="customFromInput" type="datetime-local" />
+        <button class="sec" id="applyCustomFromBtn">From Date/Time</button>
+        <button id="exportCsvBtn">Export CSV</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Timestamp</th><th>Temp (°C)</th><th>Humidity (%)</th><th>Relay</th></tr></thead>
+          <tbody id="historyBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const K_ADMIN_AUTH = "esp_aio_admin_auth_v8";
+    const K_PASS_HASH  = "esp_aio_pass_hash_v8";
+    const K_CREDS      = "esp_aio_creds_v8";
+    const K_SETTINGS   = "esp_aio_settings_v8";
+    const K_TELE       = "esp_aio_tele_v8";
+
+    const DEFAULT_CREDS = {
+      user: "tech_control_systems",
+      key:  ""
+    };
+
+    const NINETY_DAYS_MS = 90 * 24 * 3600 * 1000;
+    const SP_MIN = 20.0, SP_MAX = 40.0;
+    const HY_MIN = 0.0,  HY_MAX = 5.0;
+    const DL_MIN = 0,    DL_MAX = 20;
+
+    let client = null;
+    let lastTelemetryMs = 0;
+    let isEditingControls = false;
+    let graceUntil = 0;      // replies to /get right after connect are OLD values
+    let recordTimer = null;
+    let lastTemp = null;
+    let lastHum = null;
+    let lastRelay = "--";
+    let customFromMs = null;
+    let teleLogs = [];
+
+    const el = (id) => document.getElementById(id);
+
+    function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+    function clampInt(v, lo, hi) { return Math.min(hi, Math.max(lo, Math.round(v))); }
+
+    function fnvHash(str) {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+      return (h >>> 0).toString(16);
+    }
+    if (!localStorage.getItem(K_PASS_HASH)) localStorage.setItem(K_PASS_HASH, fnvHash("admin123"));
+
+    try { teleLogs = JSON.parse(localStorage.getItem(K_TELE) || "[]"); } catch (_) { teleLogs = []; }
+
+    function pruneAndSaveTele() {
+      const cutoff = Date.now() - NINETY_DAYS_MS;
+      teleLogs = teleLogs.filter(r => Number.isFinite(r.ts) && r.ts >= cutoff).slice(-25000);
+      localStorage.setItem(K_TELE, JSON.stringify(teleLogs));
+    }
+
+    const chart = new Chart(el("envChart").getContext("2d"), {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [
+          {
+            label: "Temperature (°C)",
+            data: [],
+            borderColor: "#f59e0b",
+            backgroundColor: "rgba(245,158,11,0.12)",
+            borderWidth: 2,
+            pointRadius: 2,
+            tension: 0.25,
+            spanGaps: true,
+            yAxisID: "y"
+          },
+          {
+            label: "Humidity (%)",
+            data: [],
+            borderColor: "#38bdf8",
+            backgroundColor: "rgba(56,189,248,0.10)",
+            borderWidth: 2,
+            pointRadius: 2,
+            tension: 0.25,
+            spanGaps: true,
+            yAxisID: "y1"
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        scales: {
+          y: { type: "linear", position: "left", min: 0, max: 50, ticks: { color: "#fbbf24" } },
+          y1: { type: "linear", position: "right", min: 0, max: 100, ticks: { color: "#38bdf8" }, grid: { drawOnChartArea: false } }
+        }
+      }
+    });
+
+    function getFilteredLogs() {
+      const span = el("timeSpanSelect").value;
+      const now = Date.now();
+      const spans = {
+        "15m": 15 * 60 * 1000,
+        "1h": 3600 * 1000,
+        "6h": 6 * 3600 * 1000,
+        "24h": 24 * 3600 * 1000,
+        "7d": 7 * 24 * 3600 * 1000,
+        "30d": 30 * 24 * 3600 * 1000
+      };
+      if (span === "custom" && customFromMs) {
+        return teleLogs.filter(r => r.ts >= customFromMs);
+      }
+      if (span === "all" || !spans[span]) return teleLogs.slice();
+      return teleLogs.filter(r => r.ts >= now - spans[span]);
+    }
+
+    function formatAxisLabel(ts, span) {
+      const d = new Date(ts);
+      if (span === "15m" || span === "1h") return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      if (span === "6h" || span === "24h") return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      return d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+
+    function rebuildChart() {
+      const span = el("timeSpanSelect").value;
+      const maxPts = Math.max(5, Math.min(500, parseInt(el("xCountInput").value || "80", 10)));
+      const filtered = getFilteredLogs();
+
+      let slice = filtered;
+      if (filtered.length > maxPts) {
+        const step = filtered.length / maxPts;
+        slice = [];
+        for (let i = 0; i < maxPts; i++) slice.push(filtered[Math.floor(i * step)]);
+      }
+
+      chart.data.labels = slice.map(r => formatAxisLabel(r.ts, span));
+      chart.data.datasets[0].data = slice.map(r => (r.temp === null || r.temp === undefined || Number.isNaN(Number(r.temp))) ? null : Number(r.temp));
+      chart.data.datasets[1].data = slice.map(r => (r.hum === null || r.hum === undefined || Number.isNaN(Number(r.hum))) ? null : Number(r.hum));
+      chart.update();
+    }
+
+    function renderRecent() {
+      const n = Math.max(3, Math.min(100, parseInt(el("rowsInput").value || "10", 10)));
+      const rows = getFilteredLogs().slice(-n).reverse();
+      el("logBody").innerHTML = rows.length
+        ? rows.map(r => `
+            <tr>
+              <td class="mono">${new Date(r.ts).toLocaleTimeString()}</td>
+              <td class="mono">${r.temp === null || Number.isNaN(Number(r.temp)) ? "--" : Number(r.temp).toFixed(1)}</td>
+              <td class="mono">${r.hum === null || Number.isNaN(Number(r.hum)) ? "--" : Number(r.hum).toFixed(0)}</td>
+              <td class="mono ${r.relay === "ON" ? "on" : "off"}">${r.relay || "--"}</td>
+            </tr>`).join("")
+        : `<tr><td colspan="4" style="color:var(--muted);">No records in selected time range</td></tr>`;
+    }
+
+    function renderHistoryModal() {
+      const rows = getFilteredLogs().slice().reverse().slice(0, 1000);
+      el("historyBody").innerHTML = rows.length
+        ? rows.map(r => `
+            <tr>
+              <td class="mono">${new Date(r.ts).toLocaleString()}</td>
+              <td class="mono">${r.temp === null || Number.isNaN(Number(r.temp)) ? "--" : Number(r.temp).toFixed(1)}</td>
+              <td class="mono">${r.hum === null || Number.isNaN(Number(r.hum)) ? "--" : Number(r.hum).toFixed(0)}</td>
+              <td class="mono">${r.relay || "--"}</td>
+            </tr>`).join("")
+        : `<tr><td colspan="4" style="color:var(--muted);">No records in selected time range</td></tr>`;
+    }
+
+    function recordPoint() {
+      if (Date.now() < graceUntil) return;   // do not log old values as new
+      clearTimeout(recordTimer);             // one row per temp + humidity + relay set
+      recordTimer = setTimeout(savePoint, 1500);
+    }
+
+    function savePoint() {
+      if (lastTemp === null && lastHum === null) return;
+      teleLogs.push({ ts: Date.now(), temp: lastTemp, hum: lastHum, relay: lastRelay });
+      pruneAndSaveTele();
+      renderRecent();
+      rebuildChart();
+      if (el("historyModal").style.display === "block") renderHistoryModal();
+    }
+
+    function getCreds() {
+      try {
+        const raw = localStorage.getItem(K_CREDS);
+        if (raw === "__REMOVED__") return { user: "", key: "" };
+        const parsed = JSON.parse(raw || "null");
+        if (parsed && parsed.user && parsed.key) return parsed;
+      } catch (_) {}
+      return { ...DEFAULT_CREDS };
+    }
+
+    function saveSettingsLocal(sp, hy, d) {
+      localStorage.setItem(K_SETTINGS, JSON.stringify({ sp, hy, delay: d }));
+    }
+
+    function loadSettingsLocal() {
+      try {
+        const s = JSON.parse(localStorage.getItem(K_SETTINGS) || "null");
+        if (!s) return;
+        if (!Number.isNaN(Number(s.sp))) el("spInput").value = clamp(Number(s.sp), SP_MIN, SP_MAX).toFixed(1);
+        if (!Number.isNaN(Number(s.hy))) el("hyInput").value = clamp(Number(s.hy), HY_MIN, HY_MAX).toFixed(1);
+        if (!Number.isNaN(Number(s.delay))) el("delayInput").value = clampInt(Number(s.delay), DL_MIN, DL_MAX);
+      } catch (_) {}
+    }
+
+    function updateBand() {
+      const sp = clamp(parseFloat(el("spInput").value) || 30.0, SP_MIN, SP_MAX);
+      const hy = clamp(parseFloat(el("hyInput").value) || 0.0, HY_MIN, HY_MAX);
+      const d  = clampInt(parseInt(el("delayInput").value || "0", 10), DL_MIN, DL_MAX);
+      el("bandMeta").textContent = `ON > ${sp.toFixed(1)}°C • OFF after ${d}s < ${(sp - hy).toFixed(1)}°C`;
+    }
+
+    function markDeviceLive() {
+      if (Date.now() < graceUntil) return;
+      lastTelemetryMs = Date.now();
+      el("deviceDot").className = "dot ok";
+      el("deviceLabel").textContent = "ESP8266 live";
+    }
+
+    setInterval(() => {
+      if (lastTelemetryMs && (Date.now() - lastTelemetryMs) > 30000) {
+        el("deviceDot").className = "dot err";
+        el("deviceLabel").textContent = "ESP8266 Offline";
+      }
+    }, 5000);
+
+    function syncAdminUI() {
+      const isAdmin = localStorage.getItem(K_ADMIN_AUTH) === "1";
+      el("authPanel").style.display = isAdmin ? "grid" : "none";
+      el("sessionNote").textContent = isAdmin ? "Admin active: IO credentials masked" : "Visitor mode: IO credentials hidden";
+      const c = getCreds();
+      el("userInput").value = c.user;
+      el("keyInput").value  = c.key;
+    }
+
+    function requestLatestFeeds(user) {
+      if (!client || !client.connected) return;
+      ["setpoint", "hysteresis", "delay", "data"].forEach((f) => {
+        client.publish(`${user}/feeds/${f}/get`, "");
+      });
+    }
+
+    function connectBroker() {
+      const c = getCreds();
+      if (!c.user || !c.key) {
+        el("brokerDot").className = "dot err";
+        el("brokerLabel").textContent = "Broker: Disconnected";
+        return;
+      }
+      if (client) try { client.end(true); } catch (_) {}
+      el("brokerDot").className = "dot warn";
+      el("brokerLabel").textContent = "Broker: Connecting";
+
+      const feeds = ["data", "status", "setpoint", "hysteresis", "delay"];
+      client = mqtt.connect("wss://io.adafruit.com:443", {
+        clientId: "esp8266-web-" + Math.random().toString(16).slice(2, 10),
+        username: c.user,
+        password: c.key,
+        reconnectPeriod: 5000
+      });
+
+      client.on("connect", () => {
+        el("brokerDot").className = "dot ok";
+        el("brokerLabel").textContent = "Broker: Connected";
+        graceUntil = Date.now() + 4000;
+        client.subscribe(feeds.map(f => `${c.user}/feeds/${f}`), () => requestLatestFeeds(c.user));
+      });
+      client.on("error", () => {
+        el("brokerDot").className = "dot err";
+        el("brokerLabel").textContent = "Broker: Auth/Net Error";
+      });
+      client.on("offline", () => {
+        el("brokerDot").className = "dot err";
+        el("brokerLabel").textContent = "Broker: Offline";
+        el("deviceDot").className = "dot err";
+        el("deviceLabel").textContent = "ESP8266 Offline";
+      });
+      client.on("message", (topic, payload) => {
+        const val = payload.toString().trim();
+        const feed = topic.split("/").pop();
+        const nowStr = new Date().toLocaleTimeString();
+
+        if (feed === "status") {
+          if (val.toLowerCase() === "online") markDeviceLive();
+          else { lastTelemetryMs = 0; el("deviceDot").className = "dot err"; el("deviceLabel").textContent = "ESP8266 Offline"; }
+          return;
+        }
+        if (feed === "setpoint") {
+          const p = parseFloat(val);
+          if (!Number.isNaN(p)) {
+            const v = clamp(p, SP_MIN, SP_MAX);
+            if (!isEditingControls) el("spInput").value = v.toFixed(1);
+            saveSettingsLocal(v, parseFloat(el("hyInput").value) || 2.0, parseInt(el("delayInput").value, 10) || 5);
+            updateBand();
+          }
+          return;
+        }
+        if (feed === "hysteresis") {
+          const p = parseFloat(val);
+          if (!Number.isNaN(p)) {
+            const v = clamp(p, HY_MIN, HY_MAX);
+            if (!isEditingControls) el("hyInput").value = v.toFixed(1);
+            saveSettingsLocal(parseFloat(el("spInput").value) || 30.0, v, parseInt(el("delayInput").value, 10) || 5);
+            updateBand();
+          }
+          return;
+        }
+        if (feed === "delay") {
+          const d = clampInt(parseInt(val, 10) || 0, DL_MIN, DL_MAX);
+          if (!isEditingControls) el("delayInput").value = d;
+          saveSettingsLocal(parseFloat(el("spInput").value) || 30.0, parseFloat(el("hyInput").value) || 2.0, d);
+          updateBand();
+          return;
+        }
+
+        if (feed !== "data") return;
+        const [t, h, relay, rem] = val.split(",");
+        if (rem === undefined) return;
+        markDeviceLive();
+        const tv = parseFloat(t), hv = parseFloat(h);
+        lastTemp = Number.isNaN(tv) ? null : tv;
+        lastHum = Number.isNaN(hv) ? null : hv;
+        lastRelay = relay;
+        el("tempVal").innerHTML = `${lastTemp === null ? "--" : tv.toFixed(1)}<span class="unit">°C</span>`;
+        el("humVal").innerHTML = `${lastHum === null ? "--" : hv.toFixed(0)}<span class="unit">%</span>`;
+        el("relayVal").textContent = relay;
+        el("relayVal").className = `value ${relay === "ON" ? "on" : "off"}`;
+        el("remVal").innerHTML = `${(Number(rem) || 0).toFixed(1)}<span class="unit">s</span>`;
+        el("lastUpdate").textContent = `Last update: ${nowStr}`;
+        recordPoint();
+      });
+    }
+
+    function applySettings() {
+      const sp = clamp(parseFloat(el("spInput").value) || 30.0, SP_MIN, SP_MAX);
+      const hy = clamp(parseFloat(el("hyInput").value) || 0.0, HY_MIN, HY_MAX);
+      const d  = clampInt(parseInt(el("delayInput").value || "0", 10), DL_MIN, DL_MAX);
+
+      el("spInput").value = sp.toFixed(1);
+      el("hyInput").value = hy.toFixed(1);
+      el("delayInput").value = d;
+      saveSettingsLocal(sp, hy, d);
+      updateBand();
+      isEditingControls = false;
+
+      const c = getCreds();
+      if (!client || !client.connected || !c.user) {
+        alert("Saved locally. Connect Broker to push SP, Hysteresis, and Delay to Adafruit IO & OLED.");
+        return;
+      }
+
+      client.publish(`${c.user}/feeds/setpoint`, sp.toFixed(1));
+      client.publish(`${c.user}/feeds/hysteresis`, hy.toFixed(1));
+      client.publish(`${c.user}/feeds/delay`, String(d));
+
+      const btn = el("applyBtn");
+      btn.classList.add("applied");
+      btn.textContent = "Applied!";
+      setTimeout(() => { btn.classList.remove("applied"); btn.textContent = "Apply Changes"; }, 900);
+    }
+
+    ["spInput", "hyInput", "delayInput"].forEach((id) => {
+      el(id).addEventListener("input", () => { isEditingControls = true; updateBand(); });
+      el(id).addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); isEditingControls = false; applySettings(); }
+      });
+    });
+
+    el("timeSpanSelect").addEventListener("change", () => { rebuildChart(); renderRecent(); if (el("historyModal").style.display === "block") renderHistoryModal(); });
+    el("xCountInput").addEventListener("change", rebuildChart);
+    el("yApplyBtn").addEventListener("click", () => {
+      chart.options.scales.y.min = Number(el("yMinInput").value);
+      chart.options.scales.y.max = Number(el("yMaxInput").value);
+      chart.update();
+    });
+    el("rowsMinus").addEventListener("click", () => { el("rowsInput").value = Math.max(3, Number(el("rowsInput").value) - 5); renderRecent(); });
+    el("rowsPlus").addEventListener("click", () => { el("rowsInput").value = Math.min(100, Number(el("rowsInput").value) + 5); renderRecent(); });
+    el("clearBtn").addEventListener("click", () => { teleLogs = []; localStorage.setItem(K_TELE, "[]"); renderRecent(); rebuildChart(); renderHistoryModal(); });
+
+    el("openHistoryBtn").addEventListener("click", () => { el("historyModal").style.display = "block"; renderHistoryModal(); });
+    el("closeHistoryBtn").addEventListener("click", () => { el("historyModal").style.display = "none"; });
+    el("applyCustomFromBtn").addEventListener("click", () => {
+      if (!el("customFromInput").value) return;
+      customFromMs = new Date(el("customFromInput").value).getTime();
+      const opt = Array.from(el("timeSpanSelect").options).find(o => o.value === "custom") || new Option("Custom From", "custom");
+      if (!opt.parentNode) el("timeSpanSelect").add(opt);
+      el("timeSpanSelect").value = "custom";
+      rebuildChart();
+      renderRecent();
+      renderHistoryModal();
+    });
+    el("exportCsvBtn").addEventListener("click", () => {
+      const rows = getFilteredLogs();
+      const lines = ["Timestamp,Temp_C,Humidity_Pct,Relay", ...rows.map(r => `"${new Date(r.ts).toISOString()}",${r.temp ?? ""},${r.hum ?? ""},${r.relay ?? ""}`)];
+      const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `esp8266_telemetry_${el("timeSpanSelect").value}.csv`;
+      a.click();
+    });
+
+    el("applyBtn").addEventListener("click", applySettings);
+    el("adminBtn").addEventListener("click", () => { el("loginModal").style.display = "block"; });
+    el("adminToolsBtn").addEventListener("click", () => { localStorage.setItem(K_ADMIN_AUTH, "0"); syncAdminUI(); });
+    el("closeLoginBtn").addEventListener("click", () => { el("loginModal").style.display = "none"; });
+    el("submitLoginBtn").addEventListener("click", () => {
+      if (fnvHash(el("adminPassInput").value) === localStorage.getItem(K_PASS_HASH)) {
+        localStorage.setItem(K_ADMIN_AUTH, "1");
+        el("adminPassInput").value = "";
+        el("loginModal").style.display = "none";
+        syncAdminUI();
+      } else {
+        alert("Incorrect password.");
+      }
+    });
+
+    el("saveCredsBtn").addEventListener("click", () => {
+      const user = el("userInput").value.trim();
+      const key = el("keyInput").value.trim();
+      if (!user || !key) return alert("Enter both IO Username and IO Key.");
+      localStorage.setItem(K_CREDS, JSON.stringify({ user, key }));
+      connectBroker();
+    });
+
+    el("removeCredsBtn").addEventListener("click", () => {
+      localStorage.setItem(K_CREDS, "__REMOVED__");
+      el("userInput").value = "";
+      el("keyInput").value = "";
+      if (client) client.end(true);
+      el("brokerDot").className = "dot";
+      el("brokerLabel").textContent = "Broker: Disconnected";
+    });
+
+    el("connectBtn").addEventListener("click", connectBroker);
+    el("disconnectBtn").addEventListener("click", () => {
+      if (client) client.end(true);
+      lastTelemetryMs = 0;
+      el("brokerDot").className = "dot";
+      el("brokerLabel").textContent = "Broker: Disconnected";
+      el("deviceDot").className = "dot err";
+      el("deviceLabel").textContent = "ESP8266 Offline";
+    });
+
+    pruneAndSaveTele();
+    loadSettingsLocal();
+    syncAdminUI();
+    updateBand();
+    renderRecent();
+    rebuildChart();
+    connectBroker();
+  </script>
+</body>
+</html>
