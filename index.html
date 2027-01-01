@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESP8266 Adafruit IO Live Dashboard</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b1120; --panel: #111827; --card: #1e293b; --border: #334155;
+      --text: #f8fafc; --muted: #94a3b8; --green: #22c55e; --red: #ef4444;
+      --amber: #f59e0b; --sky: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); padding: 20px; line-height: 1.45; }
+    .wrap { max-width: 1240px; margin: 0 auto; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
+    h1 { font-size: 1.45rem; font-weight: 700; }
+    .sub { color: var(--muted); font-size: 0.84rem; }
+    .pills { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .pill { display: inline-flex; align-items: center; gap: 7px; background: var(--card); border: 1px solid var(--border); padding: 6px 12px; border-radius: 999px; font-size: 0.82rem; font-weight: 600; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--green); } .dot.err { background: var(--red); } .dot.warn { background: var(--amber); }
+
+    .bar { display: grid; gap: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 14px; }
+    .top-bar { grid-template-columns: auto auto auto auto 1fr; align-items: center; }
+    .auth-panel { display: none; grid-template-columns: 1fr 1.3fr auto auto auto; align-items: center; gap: 8px; }
+    .ctrl-bar { grid-template-columns: repeat(3, 1fr) auto; align-items: end; }
+    .field label { display: block; font-size: 0.72rem; color: var(--muted); text-transform: uppercase; margin-bottom: 4px; }
+    input { background: var(--card); border: 1px solid var(--border); color: var(--text); padding: 8px 10px; border-radius: 8px; font-size: 0.86rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; width: 100%; }
+    button { background: var(--sky); color: #062033; border: none; font-weight: 700; padding: 8px 14px; border-radius: 8px; cursor: pointer; font-size: 0.84rem; white-space: nowrap; }
+    button.applied { background: var(--green) !important; color: #052e16 !important; }
+    button.sec { background: transparent; color: var(--muted); border: 1px solid var(--border); font-weight: 600; }
+    button.danger { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.45); }
+
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
+    .value { font-size: 2.1rem; font-weight: 800; line-height: 1.1; }
+    .unit { font-size: 1rem; color: var(--muted); margin-left: 4px; font-weight: 500; }
+    .meta { color: var(--muted); font-size: 0.8rem; margin-top: 6px; }
+    .on { color: var(--green); } .off { color: var(--red); } .warn-txt { color: var(--amber); }
+
+    .main-grid { display: grid; grid-template-columns: 1.45fr 1fr; gap: 16px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+    .chart-box { position: relative; height: 310px; width: 100%; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    th, td { padding: 7px 6px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .modal { display: none; position: fixed; inset: 0; background: rgba(2,6,23,0.84); padding: 24px; z-index: 50; overflow: auto; }
+    .modal-box { max-width: 440px; margin: 0 auto; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+    @media (max-width: 900px) { .top-bar, .auth-panel, .ctrl-bar, .main-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>ESP8266 Adafruit IO Live Dashboard</h1>
+        <div class="sub">Feeds: temp, humidity, relay, status, setpoint, hysteresis, delay, delay-rem</div>
+      </div>
+      <div class="pills">
+        <div class="pill"><span class="dot" id="brokerDot"></span><span id="brokerLabel">Broker: Disconnected</span></div>
+        <div class="pill"><span class="dot" id="deviceDot"></span><span id="deviceLabel">ESP8266 Offline</span></div>
+      </div>
+    </header>
+
+    <div class="bar top-bar">
+      <button id="adminBtn">Login</button>
+      <button id="connectBtn">Connect Broker</button>
+      <button class="danger" id="disconnectBtn">Disconnect Broker</button>
+      <button class="sec" id="openHistoryBtn">Log History</button>
+      <div class="sub mono" id="sessionNote">Visitor mode: IO credentials hidden</div>
+    </div>
+
+    <div class="bar auth-panel" id="authPanel">
+      <input id="userInput" type="password" autocomplete="off" spellcheck="false" placeholder="Adafruit IO Username" />
+      <input id="keyInput" type="password" autocomplete="off" spellcheck="false" placeholder="Adafruit IO Key" />
+      <button id="saveCredsBtn">Save IO</button>
+      <button class="danger" id="removeCredsBtn">Remove IO</button>
+      <button class="sec" id="adminToolsBtn">Logout</button>
+    </div>
+
+    <div class="bar ctrl-bar">
+      <div class="field">
+        <label for="spInput">Setpoint (°C, 20~40) — Relay ON Above</label>
+        <input id="spInput" type="number" step="0.5" min="20" max="40" value="30.0" />
+      </div>
+      <div class="field">
+        <label for="hyInput">Hysteresis (°C, 0~5) — Low = SP - H</label>
+        <input id="hyInput" type="number" step="0.5" min="0" max="5" value="2.0" />
+      </div>
+      <div class="field">
+        <label for="delayInput">Time Delay (sec, 0~20)</label>
+        <input id="delayInput" type="number" step="1" min="0" max="20" value="5" />
+      </div>
+      <button id="applyBtn">Apply Changes</button>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="card"><div class="label">Temperature</div><div class="value" id="tempVal">--<span class="unit">°C</span></div><div class="meta" id="bandMeta">ON &gt; 30.0°C • OFF after 5s &lt; 28.0°C</div></div>
+      <div class="card"><div class="label">Humidity</div><div class="value" id="humVal">--<span class="unit">%</span></div><div class="meta">Sensor: DHT11 (GPIO14)</div></div>
+      <div class="card"><div class="label">Relay State</div><div class="value" id="relayVal">--</div><div class="meta" id="lastUpdate">Last update: never</div></div>
+      <div class="card"><div class="label">Remaining Delay</div><div class="value warn-txt" id="remVal">0.0<span class="unit">s</span></div><div class="meta" id="delayMeta">Idle (0–20s OFF timer)</div></div>
+    </div>
+
+    <div class="main-grid">
+      <div class="card">
+        <div class="toolbar"><div class="label" style="margin:0; margin-right:auto;">Live Trend</div></div>
+        <div class="chart-box"><canvas id="envChart"></canvas></div>
+      </div>
+      <div class="card">
+        <div class="toolbar"><div class="label" style="margin:0; margin-right:auto;">Recent Telemetry</div></div>
+        <table>
+          <thead><tr><th>Time</th><th>°C</th><th>%</th><th>Relay</th></tr></thead>
+          <tbody id="logBody"><tr><td colspan="4" style="color:var(--muted);">Waiting for payloads...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="loginModal">
+    <div class="modal-box">
+      <div class="modal-head"><h3>Login</h3><button class="sec" id="closeLoginBtn">Close</button></div>
+      <div class="field" style="margin-bottom:10px;">
+        <label>Password</label>
+        <input id="adminPassInput" type="password" placeholder="Enter password (default: admin123)" />
+      </div>
+      <button id="submitLoginBtn">Login</button>
+    </div>
+  </div>
+
+  <script>
+    const K_ADMIN_AUTH = "esp_aio_admin_auth_v6";
+    const K_PASS_HASH  = "esp_aio_pass_hash_v6";
+    const K_CREDS      = "esp_aio_creds_v6";
+    const K_SETTINGS   = "esp_aio_settings_v6";
+
+    const DEFAULT_CREDS = {
+      user: "tech_control_systems",
+      key:  "aio_uYpv209k4K5etibbhVyrgkUeICeF"
+    };
+
+    const SP_MIN = 20.0, SP_MAX = 40.0;
+    const HY_MIN = 0.0,  HY_MAX = 5.0;
+    const DL_MIN = 0,    DL_MAX = 20;
+
+    let client = null;
+    let lastTelemetryMs = 0;
+    let isEditingControls = false;
+    const el = (id) => document.getElementById(id);
+
+    function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+    function clampInt(v, lo, hi) { return Math.min(hi, Math.max(lo, Math.round(v))); }
+
+    function fnvHash(str) {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+      return (h >>> 0).toString(16);
+    }
+    if (!localStorage.getItem(K_PASS_HASH)) localStorage.setItem(K_PASS_HASH, fnvHash("admin123"));
+
+    function getCreds() {
+      try {
+        const raw = localStorage.getItem(K_CREDS);
+        if (raw === "__REMOVED__") return { user: "", key: "" };
+        const parsed = JSON.parse(raw || "null");
+        if (parsed && parsed.user && parsed.key) return parsed;
+      } catch (_) {}
+      return { ...DEFAULT_CREDS };
+    }
+
+    function saveSettingsLocal(sp, hy, d) {
+      localStorage.setItem(K_SETTINGS, JSON.stringify({ sp, hy, delay: d }));
+    }
+
+    function loadSettingsLocal() {
+      try {
+        const s = JSON.parse(localStorage.getItem(K_SETTINGS) || "null");
+        if (!s) return;
+        if (!Number.isNaN(Number(s.sp))) el("spInput").value = clamp(Number(s.sp), SP_MIN, SP_MAX).toFixed(1);
+        if (!Number.isNaN(Number(s.hy))) el("hyInput").value = clamp(Number(s.hy), HY_MIN, HY_MAX).toFixed(1);
+        if (!Number.isNaN(Number(s.delay))) el("delayInput").value = clampInt(Number(s.delay), DL_MIN, DL_MAX);
+      } catch (_) {}
+    }
+
+    function updateBand() {
+      const sp = clamp(parseFloat(el("spInput").value) || 30.0, SP_MIN, SP_MAX);
+      const hy = clamp(parseFloat(el("hyInput").value) || 0.0, HY_MIN, HY_MAX);
+      const d  = clampInt(parseInt(el("delayInput").value || "0", 10), DL_MIN, DL_MAX);
+      el("bandMeta").textContent = `ON > ${sp.toFixed(1)}°C • OFF after ${d}s < ${(sp - hy).toFixed(1)}°C`;
+    }
+
+    function markDeviceLive() {
+      lastTelemetryMs = Date.now();
+      el("deviceDot").className = "dot ok";
+      el("deviceLabel").textContent = "ESP8266 live";
+    }
+
+    setInterval(() => {
+      if (lastTelemetryMs && (Date.now() - lastTelemetryMs) > 60000) {
+        el("deviceDot").className = "dot err";
+        el("deviceLabel").textContent = "ESP8266 Offline";
+      }
+    }, 5000);
+
+    function syncAdminUI() {
+      const isAdmin = localStorage.getItem(K_ADMIN_AUTH) === "1";
+      el("authPanel").style.display = isAdmin ? "grid" : "none";
+      el("sessionNote").textContent = isAdmin ? "Admin active: IO credentials masked" : "Visitor mode: IO credentials hidden";
+      const c = getCreds();
+      el("userInput").value = c.user;
+      el("keyInput").value  = c.key;
+    }
+
+    function requestLatestFeeds(user) {
+      if (!client || !client.connected) return;
+      ["setpoint", "hysteresis", "delay", "status", "temp", "humidity", "relay", "delay-rem"].forEach((f) => {
+        client.publish(`${user}/feeds/${f}/get`, "");
+      });
+    }
+
+    function connectBroker() {
+      const c = getCreds();
+      if (!c.user || !c.key) {
+        el("brokerDot").className = "dot err";
+        el("brokerLabel").textContent = "Broker: Disconnected";
+        return;
+      }
+      if (client) try { client.end(true); } catch (_) {}
+      el("brokerDot").className = "dot warn";
+      el("brokerLabel").textContent = "Broker: Connecting";
+
+      const feeds = ["temp", "humidity", "relay", "status", "setpoint", "hysteresis", "delay", "delay-rem"];
+      client = mqtt.connect("wss://io.adafruit.com:443", {
+        clientId: "esp8266-web-" + Math.random().toString(16).slice(2, 10),
+        username: c.user,
+        password: c.key,
+        reconnectPeriod: 5000
+      });
+
+      client.on("connect", () => {
+        el("brokerDot").className = "dot ok";
+        el("brokerLabel").textContent = "Broker: Connected";
+        client.subscribe(feeds.map(f => `${c.user}/feeds/${f}`));
+        requestLatestFeeds(c.user);
+      });
+      client.on("error", () => {
+        el("brokerDot").className = "dot err";
+        el("brokerLabel").textContent = "Broker: Auth/Net Error";
+      });
+      client.on("offline", () => {
+        el("brokerDot").className = "dot err";
+        el("brokerLabel").textContent = "Broker: Offline";
+        el("deviceDot").className = "dot err";
+        el("deviceLabel").textContent = "ESP8266 Offline";
+      });
+      client.on("message", (topic, payload) => {
+        const val = payload.toString().trim();
+        const feed = topic.split("/").pop();
+        const nowStr = new Date().toLocaleTimeString();
+
+        if (feed === "status") {
+          if (val.toLowerCase() === "online") {
+            markDeviceLive();
+          } else {
+            lastTelemetryMs = 0;
+            el("deviceDot").className = "dot err";
+            el("deviceLabel").textContent = "ESP8266 Offline";
+          }
+          return;
+        }
+        if (feed === "setpoint") {
+          const p = parseFloat(val);
+          if (!Number.isNaN(p)) {
+            const v = clamp(p, SP_MIN, SP_MAX);
+            if (!isEditingControls) el("spInput").value = v.toFixed(1);
+            saveSettingsLocal(v, parseFloat(el("hyInput").value) || 2.0, parseInt(el("delayInput").value, 10) || 5);
+            updateBand();
+          }
+          return;
+        }
+        if (feed === "hysteresis") {
+          const p = parseFloat(val);
+          if (!Number.isNaN(p)) {
+            const v = clamp(p, HY_MIN, HY_MAX);
+            if (!isEditingControls) el("hyInput").value = v.toFixed(1);
+            saveSettingsLocal(parseFloat(el("spInput").value) || 30.0, v, parseInt(el("delayInput").value, 10) || 5);
+            updateBand();
+          }
+          return;
+        }
+        if (feed === "delay") {
+          const d = clampInt(parseInt(val, 10) || 0, DL_MIN, DL_MAX);
+          if (!isEditingControls) el("delayInput").value = d;
+          saveSettingsLocal(parseFloat(el("spInput").value) || 30.0, parseFloat(el("hyInput").value) || 2.0, d);
+          updateBand();
+          return;
+        }
+
+        markDeviceLive();
+        if (feed === "temp") {
+          el("tempVal").innerHTML = `${Number(val).toFixed(1)}<span class="unit">°C</span>`;
+          el("lastUpdate").textContent = `Last update: ${nowStr}`;
+        } else if (feed === "humidity") {
+          el("humVal").innerHTML = `${Number(val).toFixed(0)}<span class="unit">%</span>`;
+          el("lastUpdate").textContent = `Last update: ${nowStr}`;
+        } else if (feed === "relay") {
+          const r = val.toUpperCase();
+          el("relayVal").textContent = r;
+          el("relayVal").className = `value ${r === "ON" ? "on" : "off"}`;
+        } else if (feed === "delay-rem" || feed === "delay_rem") {
+          el("remVal").innerHTML = `${(Number(val) || 0).toFixed(1)}<span class="unit">s</span>`;
+        }
+      });
+    }
+
+    function applySettings() {
+      const sp = clamp(parseFloat(el("spInput").value) || 30.0, SP_MIN, SP_MAX);
+      const hy = clamp(parseFloat(el("hyInput").value) || 0.0, HY_MIN, HY_MAX);
+      const d  = clampInt(parseInt(el("delayInput").value || "0", 10), DL_MIN, DL_MAX);
+
+      el("spInput").value = sp.toFixed(1);
+      el("hyInput").value = hy.toFixed(1);
+      el("delayInput").value = d;
+      saveSettingsLocal(sp, hy, d);
+      updateBand();
+
+      const c = getCreds();
+      if (!client || !client.connected || !c.user) {
+        alert("Saved locally. Connect Broker to push SP, Hysteresis, and Delay to Adafruit IO & OLED.");
+        return;
+      }
+
+      client.publish(`${c.user}/feeds/setpoint`, sp.toFixed(1), { retain: true });
+      client.publish(`${c.user}/feeds/hysteresis`, hy.toFixed(1), { retain: true });
+      client.publish(`${c.user}/feeds/delay`, String(d), { retain: true });
+
+      const btn = el("applyBtn");
+      btn.classList.add("applied");
+      btn.textContent = "Applied!";
+      setTimeout(() => { btn.classList.remove("applied"); btn.textContent = "Apply Changes"; }, 900);
+    }
+
+    ["spInput", "hyInput", "delayInput"].forEach((id) => {
+      el(id).addEventListener("focus", () => { isEditingControls = true; });
+      el(id).addEventListener("blur", () => { isEditingControls = false; });
+      el(id).addEventListener("input", updateBand);
+      el(id).addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          isEditingControls = false;
+          applySettings();
+        }
+      });
+    });
+
+    el("applyBtn").addEventListener("click", applySettings);
+    el("adminBtn").addEventListener("click", () => { el("loginModal").style.display = "block"; });
+    el("adminToolsBtn").addEventListener("click", () => { localStorage.setItem(K_ADMIN_AUTH, "0"); syncAdminUI(); });
+    el("closeLoginBtn").addEventListener("click", () => { el("loginModal").style.display = "none"; });
+    el("submitLoginBtn").addEventListener("click", () => {
+      if (fnvHash(el("adminPassInput").value) === localStorage.getItem(K_PASS_HASH)) {
+        localStorage.setItem(K_ADMIN_AUTH, "1");
+        el("adminPassInput").value = "";
+        el("loginModal").style.display = "none";
+        syncAdminUI();
+      } else {
+        alert("Incorrect password.");
+      }
+    });
+
+    el("saveCredsBtn").addEventListener("click", () => {
+      const user = el("userInput").value.trim();
+      const key = el("keyInput").value.trim();
+      if (!user || !key) return alert("Enter both IO Username and IO Key.");
+      localStorage.setItem(K_CREDS, JSON.stringify({ user, key }));
+      connectBroker();
+    });
+
+    el("removeCredsBtn").addEventListener("click", () => {
+      localStorage.setItem(K_CREDS, "__REMOVED__");
+      el("userInput").value = "";
+      el("keyInput").value = "";
+      if (client) client.end(true);
+      el("brokerDot").className = "dot";
+      el("brokerLabel").textContent = "Broker: Disconnected";
+    });
+
+    el("connectBtn").addEventListener("click", connectBroker);
+    el("disconnectBtn").addEventListener("click", () => {
+      if (client) client.end(true);
+      lastTelemetryMs = 0;
+      el("brokerDot").className = "dot";
+      el("brokerLabel").textContent = "Broker: Disconnected";
+      el("deviceDot").className = "dot err";
+      el("deviceLabel").textContent = "ESP8266 Offline";
+    });
+
+    loadSettingsLocal();
+    syncAdminUI();
+    updateBand();
+    connectBroker();
+  </script>
+</body>
+</html>
